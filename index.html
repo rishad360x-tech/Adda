@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b6e4f">
+<title>আড্ডা</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,sans-serif;background:#f2f4f3;color:#111;height:100dvh;display:flex;flex-direction:column}
+header{background:#0b6e4f;color:#fff;padding:12px;display:flex;gap:8px;align-items:center}
+header b{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+section{flex:1;display:flex;flex-direction:column;min-height:0;padding:12px;gap:8px}
+[hidden]{display:none!important}
+button,input{font:inherit;padding:10px 14px;border-radius:8px;border:1px solid #ccc}
+button{background:#0b6e4f;color:#fff;border:0}
+form{display:flex;gap:8px}
+input{flex:1;min-width:0}
+.list{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:6px}
+.contact{background:#fff;color:#111;text-align:left;overflow-wrap:anywhere}
+.msg{background:#fff;padding:8px 12px;border-radius:12px;max-width:80%;align-self:flex-start;white-space:pre-wrap;overflow-wrap:anywhere}
+.mine{background:#d3f5d0;align-self:flex-end}
+</style>
+</head>
+<body>
+<header>
+  <button id="back" hidden>←</button>
+  <b id="title">আড্ডা</b>
+  <button id="logout" hidden>লগআউট</button>
+</header>
+
+<section id="loginView">
+  <p>চ্যাট করতে Google অ্যাকাউন্ট দিয়ে লগইন করুন।</p>
+  <button id="login">Google দিয়ে লগইন</button>
+</section>
+
+<section id="homeView" hidden>
+  <form id="addForm">
+    <input id="email" type="email" placeholder="বন্ধুর ইমেইল" required>
+    <button>চ্যাট</button>
+  </form>
+  <div id="contacts" class="list"></div>
+</section>
+
+<section id="chatView" hidden>
+  <div id="messages" class="list"></div>
+  <form id="sendForm">
+    <input id="text" placeholder="মেসেজ লিখুন" maxlength="2000" autocomplete="off">
+    <button>পাঠান</button>
+  </form>
+</section>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged }
+  from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { getFirestore, doc, getDoc, setDoc, addDoc, collection, query, orderBy, limitToLast, onSnapshot, serverTimestamp }
+  from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+// ↓↓↓ এই অংশে আপনার Firebase-এর firebaseConfig বসান ↓↓↓
+const firebaseConfig = {
+  apiKey: "AIzaSyDX6KpN6G6MHdk9ooMkVe3MVFY6NDMUo9Q",
+  authDomain: "adda-2e23b.firebaseapp.com",
+  projectId: "adda-2e23b",
+  appId: "1:492366885417:web:6bbff88e5cbb6c00622238"
+};
+// ↑↑↑
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const $ = id => document.getElementById(id);
+let me, chatId, stopContacts, stopMessages;
+
+function show(view, title = "আড্ডা") {
+  for (const v of ["loginView", "homeView", "chatView"]) $(v).hidden = v !== view;
+  $("title").textContent = title;
+  $("back").hidden = view !== "chatView";
+  $("logout").hidden = view !== "homeView";
+}
+
+const fail = e => alert("সমস্যা হয়েছে: " + e.message);
+
+$("login").onclick = () => signInWithPopup(auth, new GoogleAuthProvider()).catch(fail);
+$("logout").onclick = () => signOut(auth);
+$("back").onclick = () => { stopMessages?.(); show("homeView"); };
+
+onAuthStateChanged(auth, async user => {
+  me = user;
+  stopContacts?.();
+  stopMessages?.();
+  $("contacts").replaceChildren();
+  $("messages").replaceChildren();
+  if (!user) return show("loginView");
+  show("homeView");
+  try {
+    await setDoc(doc(db, "directory", user.email.toLowerCase()), { uid: user.uid });
+    stopContacts = onSnapshot(collection(db, "users", user.uid, "contacts"), snap => {
+      $("contacts").replaceChildren(...snap.docs.map(d => {
+        const b = document.createElement("button");
+        b.className = "contact";
+        b.textContent = d.data().email;
+        b.onclick = () => openChat(d.id, d.data().email);
+        return b;
+      }));
+    }, fail);
+  } catch (e) { fail(e); }
+});
+
+$("addForm").onsubmit = async e => {
+  e.preventDefault();
+  const email = $("email").value.trim().toLowerCase();
+  const myEmail = me.email.toLowerCase();
+  if (email === myEmail) return alert("নিজের ইমেইল দেওয়া যাবে না।");
+  try {
+    const found = await getDoc(doc(db, "directory", email));
+    if (!found.exists()) return alert("এই ইমেইলে কেউ এখনো অ্যাপে লগইন করেনি।");
+    const other = found.data().uid;
+    await setDoc(doc(db, "users", me.uid, "contacts", other), { email });
+    await setDoc(doc(db, "users", other, "contacts", me.uid), { email: myEmail });
+    $("email").value = "";
+    openChat(other, email);
+  } catch (err) { fail(err); }
+};
+
+function openChat(otherUid, email) {
+  stopMessages?.();
+  chatId = [me.uid, otherUid].sort().join("_");
+  $("messages").replaceChildren();
+  show("chatView", email);
+  const q = query(collection(db, "chats", chatId, "messages"), orderBy("at"), limitToLast(100));
+  stopMessages = onSnapshot(q, snap => {
+    $("messages").replaceChildren(...snap.docs.map(d => {
+      const m = d.data();
+      const div = document.createElement("div");
+      div.className = "msg" + (m.from === me.uid ? " mine" : "");
+      div.textContent = m.text;
+      return div;
+    }));
+    $("messages").scrollTop = $("messages").scrollHeight;
+  }, fail);
+}
+
+$("sendForm").onsubmit = e => {
+  e.preventDefault();
+  const text = $("text").value.trim();
+  if (!text) return;
+  $("text").value = "";
+  addDoc(collection(db, "chats", chatId, "messages"), { from: me.uid, text, at: serverTimestamp() }).catch(fail);
+};
+</script>
+</body>
+</html>
